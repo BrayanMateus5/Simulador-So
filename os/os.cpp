@@ -124,6 +124,35 @@ namespace OS
 		return -1;
 	}
 
+	static int procurar_pid(const uint16_t pid)
+	{
+		for (uint16_t i = 1; i < max_processos; i++)
+		{
+			if (processos[i].estado != Estado::Morto && processos[i].pid == pid)
+			{
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	static const char* texto_estado(Estado estado)
+	{
+		switch (estado)
+		{
+		case Estado::Executando:
+			return "Executando";
+		case Estado::Pronto:
+			return "Pronto";
+		case Estado::Bloqueado:
+			return "Bloqueado";
+		case Estado::Morto:
+			return "Morto";
+		default:
+			return "Desconhecido";
+		}
+	}
+
 	//----------------------------parte onde inicia o sistema operacional, carrega o idle.bin e imprime as mensagens iniciais
 	void boot(Arch::Cpu *cpu_ptr)
 	{
@@ -160,8 +189,9 @@ namespace OS
 			terminal_println(cpu, Terminal::App, "clear - limpa a tela");
 			terminal_println(cpu, Terminal::App, "run <nome> - carrega e executa <nome>.bin");
 			terminal_println(cpu, Terminal::App, "timer <ciclos> - configura o intervalo do relogio");
-			terminal_println(cpu, Terminal::App, "kill - mata o processo");
+			terminal_println(cpu, Terminal::App, "kill <PID> - finaliza o processo");
 			terminal_println(cpu, Terminal::App, "exit - Fecha o simulador");
+			terminal_println(cpu, Terminal::App, "ps - lista os processos");
 		}
 		else if (comando == "ola")
 		{
@@ -201,40 +231,81 @@ namespace OS
 		{
 			cpu->turn_off();
 		}
+		
 		else if (comando == "kill")
 		{
-			if (atual != 0)
+			if (argumento == "")
 			{
-				finaliza_processo(atual);
+				terminal_println(cpu, Terminal::App, "Uso: kill <PID>");
 			}
 			else
 			{
-				terminal_println(cpu, Terminal::Kernel, "Nenhum processo em execucao ");
+				try
+				{
+				int pid = std::stoi(argumento);
+				if (pid == 0)
+				{
+					terminal_println(cpu, Terminal::Kernel, "O idle.bin nao pode ser finalizado.");
+				}
+				else
+				{
+					const int ficha = procurar_pid(pid);
+					if (ficha == -1)
+					{
+						terminal_println(cpu, Terminal::Kernel, "PID ", pid, " nao encontrado.");
+						}
+						else
+						{
+							finaliza_processo(ficha);
+						}
+					}
+				}
+				catch (...)
+				{
+					terminal_println(cpu, Terminal::Kernel, "PID invalido: ", argumento);
+				}
 			}
 		}
 		else if (comando == "timer")
 		{
 			if (argumento == "")
+			{
 				terminal_println(cpu, Terminal::App, "Uso: timer <ciclos>");
+			}
 			else
 			{
 				try
 				{
 					int ciclos = std::stoi(argumento);
 					if (ciclos < 1 || ciclos > 65535)
-						terminal_println(cpu, Terminal::App, "Valor esta fora da faixa (1 a 65535)");
+					{
+						terminal_println(cpu, Terminal::App, "Valor de ciclos invalido. Deve ser entre 1 e 65535.");
+					}
 					else
 					{
-						cpu->write_io( IO_Port::TimerInterruptCycles, static_cast<uint16_t>(ciclos) );
-						terminal_println(cpu, Terminal::App, "Timer configurado para ", ciclos, " ciclos.");
+						cpu->write_io(IO_Port::TimerInterruptCycles, static_cast<uint16_t>(ciclos));
+						terminal_println(cpu, Terminal::App, "Intervalo do relogio configurado para ", ciclos, " ciclos.");
 					}
 				}
+			
 				catch (...)
 				{
-					terminal_println(cpu, Terminal::App, "Numero invalido.");
+					terminal_println(cpu, Terminal::App, "Número de ciclos inválido: ", argumento);
 				}
 			}
 		}
+		else if (comando == "ps")
+		{
+			terminal_println(cpu, Terminal::Kernel, "Processos em execucao:");
+			for (int i = 0; i < max_processos; i++)
+			{
+				if (processos[i].estado != Estado::Morto)
+				{
+					terminal_println(cpu, Terminal::Kernel, " - ", processos[i].nome, " (PID: ", processos[i].pid, ", Estado: ", texto_estado(processos[i].estado), ", PC: ", processos[i].pc, ")");
+				}
+			}
+		}
+		
 		else
 		{
 			terminal_println(cpu, Terminal::App, "Unknown command: ", cmd);
