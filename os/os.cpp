@@ -46,6 +46,7 @@ namespace OS
 
 	static std::array<Process, max_processos> processos;
 	static uint16_t atual = 0;
+	static uint16_t proximo_pid = 1;
 
 	// salvar: copia a CPU para a ficha do processo atual
 	// restaurar: copia a ficha do processo atual para a CPU 
@@ -106,8 +107,21 @@ namespace OS
 		if (indice == atual)
 		{
 			atual = 0;
+			processos[0].estado = Estado::Executando;
 		}
 		terminal_println(cpu, Terminal::Kernel, "Processo finalizado ", processos[indice].nome);
+	}
+
+	static int procurar_ficha_livre()
+	{
+		for (uint16_t i = 1; i < max_processos; i++)
+		{
+			if (processos[i].estado == Estado::Morto)
+			{
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	//----------------------------parte onde inicia o sistema operacional, carrega o idle.bin e imprime as mensagens iniciais
@@ -121,6 +135,7 @@ namespace OS
 		carrega_programa("idle.bin", 0); // carrega o idle.bin no processo 0
 		processos[0].estado = Estado::Executando;
 		processos[0].nome = "idle.bin";
+		processos[0].pid = 0;
 		restaurar_contexto();
 	}
 
@@ -164,19 +179,24 @@ namespace OS
 			if (argumento == "") // acabou digitando run sem argumento
 				terminal_println(cpu, Terminal::App, "Uso: run <nome_do_programa>");
 		
-			else if (atual != 0 && processos[atual].estado == Estado::Executando)
+			else 
 			{
-				terminal_println(cpu, Terminal::App, "Um processo ja esta em execucao. Finalize-o antes de iniciar outro.");
-				return;
-			}
+				const int ficha = procurar_ficha_livre();
+				if (ficha == -1)
+				{
+					terminal_println(cpu, Terminal::App, "Tabela de processos cheia, finalize algum processo antes de iniciar outro.");
+				}
 			else
 			{
-				carrega_programa(argumento + ".bin", 1);
-				processos[1].nome = argumento + ".bin";
-				processos[1].estado = Estado::Executando;
-				atual = 1;
+				carrega_programa(argumento + ".bin", ficha);
+				processos[ficha].nome = argumento + ".bin";
+				processos[ficha].pid = proximo_pid++;
+				processos[ficha].estado = Estado::Pronto;
+				terminal_println(cpu, Terminal::App, "Processo ", processos[ficha].nome, " iniciado com PID ", processos[ficha].pid);
 			}
 		}
+	}
+		
 		else if (comando == "exit")
 		{
 			cpu->turn_off();
@@ -221,6 +241,24 @@ namespace OS
 		}
 	}
 
+	static void escalonar()
+	{
+		for(uint16_t i = 1; i < max_processos; i++)
+		{
+			const uint16_t proximo = (atual + i) % max_processos;
+			if ( proximo != 0 && processos[proximo].estado == Estado::Pronto)
+			{
+				if (processos[atual].estado == Estado::Executando)
+				{
+					processos[atual].estado = Estado::Pronto;
+				}
+					processos[proximo].estado = Estado::Executando;
+				atual = proximo;
+				return;
+			}
+		}
+	}
+
 	//--------Ele sempre salva o contexto - faz o tratamento e restaura o contexto
 	void interrupt(InterruptCode code)
 	{
@@ -261,8 +299,10 @@ namespace OS
 			break;
 		}
 		case InterruptCode::Timer:
-
 		//parte do escalonador
+
+		escalonar();
+
 			break;
 
 		}
