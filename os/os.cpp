@@ -38,6 +38,7 @@ namespace OS
 		uint16_t pc = 1;
 		uint16_t pid;
 		std::array<uint16_t, Config::nregs> registradores = {};
+		uint16_t acordar_em = 0; // tempo em segundos que o processo deve acordar
 
 		PageTable page_table;
 	};
@@ -311,6 +312,18 @@ namespace OS
 			terminal_println(cpu, Terminal::App, "Unknown command: ", cmd);
 		}
 	}
+	static void acordar_processos()
+	{
+		const uint16_t agora = cpu->read_io(IO_Port::TimerGetTimeSeconds);
+		for (uint16_t i = 1; i < max_processos; i++)
+		{
+			if (processos[i].estado == Estado::Bloqueado && processos[i].acordar_em <= agora)
+			{
+				processos[i].estado = Estado::Pronto;
+				terminal_println(cpu, Terminal::Kernel, "Processo ", processos[i].nome, " acordou.");
+			}
+		}
+	}
 
 	static void escalonar()
 	{
@@ -326,7 +339,13 @@ namespace OS
 					processos[proximo].estado = Estado::Executando;
 				atual = proximo;
 				return;
+				
 			}
+		}
+		if( processos[atual].estado != Estado::Executando)
+		{
+			atual = 0;
+			processos[0].estado = Estado::Executando;
 		}
 	}
 
@@ -371,7 +390,7 @@ namespace OS
 		}
 		case InterruptCode::Timer:
 		//parte do escalonador
-
+		acordar_processos();
 		escalonar();
 
 			break;
@@ -419,6 +438,15 @@ namespace OS
 		case 3: // faz a impressão de um int
 		{
 			terminal_print(cpu, Terminal::App, cpu->get_gpr(1));
+			break;
+		}
+		case 6: {
+			const uint16_t agora = cpu->read_io(IO_Port::TimerGetTimeSeconds);
+			salvar_contexto();
+			processos[atual].acordar_em = agora + cpu->get_gpr(1);
+			processos[atual].estado = Estado::Bloqueado;
+			escalonar();
+			restaurar_contexto();
 			break;
 		}
 		case 7:{  //retorna o tempo em segundos desde que o simulador foi iniciado
