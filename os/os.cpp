@@ -384,7 +384,7 @@ namespace OS
 		}
 		case InterruptCode::CpuException:
 		{
-			const auto excecao = cpu->get_ref_cpu_exception();																				   // pega os detalhes da exceção
+			const auto excecao = cpu->get_ref_cpu_exception(); // pega os detalhes da exceção
 
 			// demand paging: a página foi reservada pela syscall 4 (Foo != 0), então entrega o frame agora
 			auto &entrada = processos[atual].page_table[pagina_de(excecao.vaddr)];
