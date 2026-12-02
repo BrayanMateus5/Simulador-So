@@ -55,6 +55,14 @@ namespace OS
         tabela[pagina].set(PteField::Writable, 1);       // pode escrever
         tabela[pagina].set(PteField::Executable, 1);     // pode executar
     }
+    // anota que a página é do processo, mas sem frame (Present fica 0)
+    void reservar_pagina(PageTable &tabela, const uint16_t pagina, const uint16_t marca)
+    {
+        tabela[pagina] = 0;                        // entrada zerada
+        tabela[pagina].set(PteField::Foo, marca);  // 1 = primeira do bloco, 2 = continuação
+        tabela[pagina].set(PteField::Readable, 1); // pode ler
+        tabela[pagina].set(PteField::Writable, 1); // pode escrever
+    }
     void liberar_tabela(PageTable &tabela)
     {
         for (uint16_t p = 0; p < Config::ptes_per_table; p++)
@@ -62,8 +70,8 @@ namespace OS
             if (tabela[p][PteField::Present] == 1)
             {
                 liberar_frame(tabela[p][PteField::PhyFrameID]);
-                tabela[p] = 0;
             }
+            tabela[p] = 0; // zera também as reservadas, que não têm frame
         }
     }
 

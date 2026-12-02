@@ -41,6 +41,7 @@ namespace OS
 		uint16_t acordar_em = 0; // tempo em segundos que o processo deve acordar
 
 		PageTable page_table;
+		uint16_t proxima_pagina = 0;
 	};
 	//Tabela de processos, onde existe um limite de processos que podem ser executados, e o processo atual que está rodando. O 0 é o processo idle.bin, que é o processo que roda quando não há nenhum outro processo em execução.
 	static constexpr uint16_t max_processos = 8;
@@ -99,6 +100,7 @@ namespace OS
 
 		processos[indice].pc = 1;
 		processos[indice].registradores = {};
+		processos[indice].proxima_pagina = num_paginas;
 	}
 	//-----------------Finaliza o processo atual, liberando a memória e voltando para o processo idle.bin
 	static void finaliza_processo(const uint16_t indice)
@@ -383,6 +385,22 @@ namespace OS
 		case InterruptCode::CpuException:
 		{
 			const auto excecao = cpu->get_ref_cpu_exception();																				   // pega os detalhes da exceção
+
+			// demand paging: a página foi reservada pela syscall 4 (Foo != 0), então entrega o frame agora
+			auto &entrada = processos[atual].page_table[pagina_de(excecao.vaddr)];
+			if (excecao.type == CpuException::Type::VmemPageFault && entrada[PteField::Foo] != 0)
+			{
+				const int frame = alocar_frame();
+				if (frame != -1)
+				{
+					for (uint16_t i = 0; i < Config::page_size; i++)
+						cpu->pmem_write(frame * Config::page_size + i, 0); // limpa o frame
+					entrada.set(PteField::PhyFrameID, frame);
+					entrada.set(PteField::Present, 1);
+					break; // a CPU repete a instrução, que agora funciona
+				}
+			}
+
 			terminal_println(cpu, Terminal::Kernel, "Excecao ", excecao.type, " no endereco virtual ", excecao.vaddr, " processo finalizado");
 			finaliza_processo(atual);																									   // mata o processo e volta pro idle-bin
 
@@ -438,6 +456,27 @@ namespace OS
 		case 3: // faz a impressão de um int
 		{
 			terminal_print(cpu, Terminal::App, cpu->get_gpr(1));
+			break;
+		}
+		case 4: // aloca memória: r1 = quantidade de words
+		{
+			const uint16_t words = cpu->get_gpr(1);
+			const uint16_t paginas = (words + Config::page_size - 1) / Config::page_size;
+			const uint16_t inicio = processos[atual].proxima_pagina;
+
+			if (words == 0 || inicio + paginas > Config::ptes_per_table)
+			{
+				cpu->set_gpr(1, 0); // não deu certo
+			}
+			else
+			{
+				for (uint16_t i = 0; i < paginas; i++)
+					reservar_pagina(processos[atual].page_table, inicio + i, (i == 0) ? 1 : 2);
+
+				processos[atual].proxima_pagina = inicio + paginas;
+				cpu->set_gpr(1, 1);                          // deu certo
+				cpu->set_gpr(2, inicio * Config::page_size); // endereço virtual do bloco
+			}
 			break;
 		}
 		case 6: {

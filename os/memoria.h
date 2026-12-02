@@ -27,6 +27,7 @@ namespace OS
 
     // Parte da tabela de páginas
     void mapear_pagina(PageTable &tabela, uint16_t pagina, uint16_t frame);
+    void reservar_pagina(PageTable &tabela, uint16_t pagina, uint16_t marca);
     void liberar_tabela(PageTable &tabela);
     int traduzir(const PageTable &tabela, uint16_t vaddr); // o endereço físico ou o -1
 }
