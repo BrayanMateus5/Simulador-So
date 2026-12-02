@@ -529,6 +529,32 @@ namespace OS
 			}
 			break;
 		}
+		// Syscall 5 = desalocar um bloco criado pela syscall 4. r1 = endereço virtual do início do bloco.
+		case 5:
+		{
+			const uint16_t vaddr = cpu->get_gpr(1);
+			PageTable &tabela = processos[atual].page_table;
+			uint16_t pagina = pagina_de(vaddr);
+
+			// só aceita o início de um bloco: offset zero e marca 1 (a marca 2 é de continuação)
+			if (offset_de(vaddr) != 0 || tabela[pagina][PteField::Foo] != 1)
+			{
+				cpu->set_gpr(1, 0); // não deu certo
+				break;
+			}
+
+			// libera a primeira página e as de continuação (marca 2), até achar outro bloco ou o fim
+			do
+			{
+				if (tabela[pagina][PteField::Present] == 1)
+					liberar_frame(tabela[pagina][PteField::PhyFrameID]); // devolve o frame ao prédio
+				tabela[pagina] = 0; // apaga a entrada da página
+				pagina++;
+			} while (pagina < Config::ptes_per_table && tabela[pagina][PteField::Foo] == 2);
+
+			cpu->set_gpr(1, 1); // deu certo
+			break;
+		}
 		// Syscall 6 = sleep(segundos). O programa pede em r1 quantos segundos quer dormir.
 		// Ele sai da CPU por vontade própria, sem esperar o timer apitar.
 		case 6: {
