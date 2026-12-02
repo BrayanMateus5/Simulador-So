@@ -32,26 +32,38 @@ namespace OS
 
 	struct Process
 	{
-//nome do .bin, estado do processo, pc, pid, registradores e tabela de páginas.
+		// FICHA (PCB) de cada processo: tudo que o escalonador guarda para poder
+		// pausar um programa e retomá-lo depois, exatamente do ponto em que parou.
+		//   nome           -> nome do arquivo .bin, ex.: "sleep.bin"
+		//   estado         -> Executando, Pronto, Bloqueado ou Morto (ver enum Estado)
+		//   pc             -> próxima instrução a executar
+		//   pid            -> número que identifica o processo (usado pelo ps e pelo kill)
+		//   registradores  -> valores dos registradores gerais no momento da pausa
+		//   page_table     -> tabela de páginas (memória virtual) deste processo
+		//   proxima_pagina -> próxima página virtual livre, usada pela syscall 4
 		std::string nome;
 		Estado estado = Estado::Morto;
 		uint16_t pc = 1;
 		uint16_t pid;
 		std::array<uint16_t, Config::nregs> registradores = {};
-		uint16_t acordar_em = 0; // tempo em segundos que o processo deve acordar
+		uint16_t acordar_em = 0; // segundos desde o boot em que o processo deve acordar (só vale se estiver Bloqueado)
 
 		PageTable page_table;
 		uint16_t proxima_pagina = 0;
 	};
-	//Tabela de processos, onde existe um limite de processos que podem ser executados, e o processo atual que está rodando. O 0 é o processo idle.bin, que é o processo que roda quando não há nenhum outro processo em execução.
+	// TABELA DE PROCESSOS: guarda a ficha (PCB) de até 8 processos.
+	//   Ficha 0: sempre o idle.bin. Roda quando nenhum outro processo está Pronto.
+	//   Fichas 1 a 7: programas iniciados pelo comando 'run'.
 	static constexpr uint16_t max_processos = 8;
 
 	static std::array<Process, max_processos> processos;
-	static uint16_t atual = 0;
-	static uint16_t proximo_pid = 1;
+	static uint16_t atual = 0;  // índice da ficha de quem está com a CPU agora
+	static uint16_t proximo_pid = 1;  // PID que será dado ao próximo 'run' (o idle tem PID 0)
 
-	// salvar: copia a CPU para a ficha do processo atual
-	// restaurar: copia a ficha do processo atual para a CPU 
+	// TROCA DE CONTEXTO: é o que permite pausar um programa e retomá-lo depois.
+	// salvar_contexto:    copia a CPU para a ficha do processo atual (PC e registradores).
+	// restaurar_contexto: copia a ficha do processo que vai rodar para a CPU e
+	//                     liga a memória virtual com a tabela de páginas dele.
 	void salvar_contexto()
 	{
 		processos[atual].pc = cpu->get_pc();
@@ -102,11 +114,16 @@ namespace OS
 		processos[indice].registradores = {};
 		processos[indice].proxima_pagina = num_paginas;
 	}
-	//-----------------Finaliza o processo atual, liberando a memória e voltando para o processo idle.bin
+	// Encerra um processo: libera a memória (frames) dele e marca a ficha como Morta.
+	// Se ele era o processo com a CPU, a CPU vai direto para o idle.
+	// NOTA: aqui NÃO chama escalonar(). Por isso outro processo Pronto só ganha a CPU
+	// no próximo apito do timer (pode levar um quantum inteiro). Melhoria possível:
+	// chamar escalonar() aqui, do mesmo jeito que a syscall 6 faz.
 	static void finaliza_processo(const uint16_t indice)
 	{
 		processos[indice].estado = Estado::Morto;
 		liberar_tabela(processos[indice].page_table);
+		// Só mexe na CPU se o processo encerrado for justamente o que estava rodando.
 		if (indice == atual)
 		{
 			atual = 0;
@@ -314,6 +331,12 @@ namespace OS
 			terminal_println(cpu, Terminal::App, "Unknown command: ", cmd);
 		}
 	}
+	// Acorda os processos Bloqueados cujo horário de acordar já chegou.
+	// É chamada pelo escalonador a cada apito do timer, ANTES de escalonar(), para que
+	// um processo que acabou de acordar já possa disputar a CPU nesta mesma rodada.
+	// 'acordar_em' e 'agora' são segundos contados desde que o simulador foi iniciado.
+	// Como só roda no apito, o sleep acorda no PRIMEIRO apito depois do horário,
+	// e não exatamente no segundo pedido.
 	static void acordar_processos()
 	{
 		const uint16_t agora = cpu->read_io(IO_Port::TimerGetTimeSeconds);
@@ -327,13 +350,29 @@ namespace OS
 		}
 	}
 
+	// ESCALONADOR (Round-Robin): decide qual processo usa a CPU agora.
+	//
+	// Ideia: procurar a próxima ficha LOGO DEPOIS de quem estava com a CPU e andar em roda.
+	// Ex.: se o atual é a ficha 5, a ordem de busca é 6, 7, 0, 1, 2, 3, 4.
+	// A ficha 0 (idle) é pulada, pois só roda quando ninguém mais está Pronto.
+	// Quem acabou de rodar fica por último na fila, então ninguém fura a vez.
+	//
+	// Passo 1: achou um processo Pronto? Ele vira Executando e passa a ser o atual.
+	// Passo 2: não achou ninguém? Quem está com a CPU continua, ou a CPU vai para o idle.
 	static void escalonar()
 	{
+		// Visita as outras 7 fichas, começando pela que vem logo depois do atual.
+		// O próprio atual (i = 0) não entra aqui; ele é tratado no passo 2.
 		for(uint16_t i = 1; i < max_processos; i++)
 		{
+			// candidata da vez. O % faz a conta dar a volta na roda (depois da 7 vem a 0).
 			const uint16_t proximo = (atual + i) % max_processos;
+			// Achou uma ficha Pronto? (a 0, do idle, nunca é escolhida aqui)
 			if ( proximo != 0 && processos[proximo].estado == Estado::Pronto)
 			{
+				// Quem tinha a CPU volta para o sofá (Pronto).
+				// Só mexemos em quem ainda está Executando: se ele acabou de dormir (Bloqueado)
+				// ou morreu, o estado dele já é outro e precisa ser mantido.
 				if (processos[atual].estado == Estado::Executando)
 				{
 					processos[atual].estado = Estado::Pronto;
@@ -344,6 +383,9 @@ namespace OS
 				
 			}
 		}
+		// Ninguém estava Pronto. Dois casos possíveis:
+		// - O atual ainda está Executando: ele é o único que quer a CPU, então continua.
+		// - O atual dormiu ou morreu: a CPU vai para o idle, que roda enquanto não há trabalho.
 		if( processos[atual].estado != Estado::Executando)
 		{
 			atual = 0;
@@ -351,7 +393,12 @@ namespace OS
 		}
 	}
 
-	//--------Ele sempre salva o contexto - faz o tratamento e restaura o contexto
+	// PONTO DE ENTRADA de todas as interrupções. Quem chama é o hardware, não o programa.
+	// Sempre segue o mesmo esqueleto:
+	//   1) salvar_contexto():    guarda o estado do processo que estava rodando.
+	//   2) trata o evento:       tecla digitada, erro, timer...
+	//   3) restaurar_contexto(): carrega na CPU a ficha de quem vai rodar agora.
+	// Se o timer trocou de processo no passo 2, o passo 3 já carrega o novo.
 	void interrupt(InterruptCode code)
 	{
 		salvar_contexto(); // salva o processo atual
@@ -407,7 +454,10 @@ namespace OS
 			break;
 		}
 		case InterruptCode::Timer:
-		//parte do escalonador
+		// Apito do timer = fim da fatia de tempo (quantum) do processo atual.
+		// É isso que torna o sistema PREEMPTIVO: a troca acontece mesmo sem o programa pedir.
+		// O quantum é 1024 ciclos por padrão; muda com o comando 'timer'.
+		// Ordem: 1) acorda quem já dormiu o suficiente; 2) escolhe quem roda a seguir.
 		acordar_processos();
 		escalonar();
 
@@ -479,11 +529,17 @@ namespace OS
 			}
 			break;
 		}
+		// Syscall 6 = sleep(segundos). O programa pede em r1 quantos segundos quer dormir.
+		// Ele sai da CPU por vontade própria, sem esperar o timer apitar.
 		case 6: {
 			const uint16_t agora = cpu->read_io(IO_Port::TimerGetTimeSeconds);
+			// A syscall NÃO passa pelo interrupt() (que salva sozinho), então salvamos aqui.
+			// O PC salvo já aponta para a instrução depois da syscall: ao acordar, ele continua dali.
 			salvar_contexto();
+			// Hora de acordar = agora + segundos pedidos (tudo em segundos desde o boot).
 			processos[atual].acordar_em = agora + cpu->get_gpr(1);
 			processos[atual].estado = Estado::Bloqueado;
+			// Não espera o timer: escolhe outro processo AGORA, para não desperdiçar a CPU.
 			escalonar();
 			restaurar_contexto();
 			break;
